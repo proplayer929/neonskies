@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html>
+
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JSFiddle L9ryds0c</title>
+
+  <style>
+    
+  </style>
+
+  
+</head>
+<body>
+  <!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Neon Skies</title>
+    <style>
+          :root{
+        --bg1: #02021a;
+        --bg2: #0b0b2b;
+        --neon: #00e6ff;
+        --accent: #ff3d81;
+        --muted: rgba(255,255,255,0.12);
+      }
+      *{box-sizing:border-box}
+      html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial}
+      body{
+        display:flex;
+        align-items:center;
+        justify-content:center;
+        background: radial-gradient(circle at 20% 20%, rgba(0,230,255,0.06), transparent 10%),
+                    linear-gradient(180deg,var(--bg1),var(--bg2));
+        color:#e6f7ff;
+        overflow:hidden;
+      }
+      #ui{
+        position:fixed;
+        left:20px;
+        top:18px;
+        user-select:none;
+      }
+      #title{
+        font-weight:800;
+        letter-spacing:6px;
+        font-size:18px;
+        color:var(--neon);
+        text-shadow:0 0 8px rgba(0,230,255,0.14),0 0 32px rgba(255,61,129,0.06);
+      }
+      #hud{display:flex;align-items:center;gap:12px;margin-top:8px}
+      #score{background:rgba(0,0,0,0.25);padding:6px 10px;border-radius:8px;font-weight:600}
+      #startBtn{
+        background:linear-gradient(180deg,var(--neon),var(--accent));
+        border:none;color:#021;cursor:pointer;padding:6px 12px;border-radius:8px;font-weight:700;
+        box-shadow:0 6px 18px rgba(0,0,0,0.35),0 0 18px rgba(0,230,255,0.08);
+      }
+      #controls{position:fixed;right:20px;top:22px;color:rgba(230,247,255,0.7)}
+      canvas{display:block; width:100vw; height:100vh}
+    </style>
+  </head>
+  <body>
+    <div id="ui">
+      <div id="title">NEON SKIES</div>
+      <div id="hud">
+        <div id="score">Score: 0</div>
+        <button id="startBtn">Start</button>
+      </div>
+      <div id="controls">← / A → / D • Space / Tap to shoot</div>
+    </div>
+    <canvas id="game"></canvas>
+    <script>
+          // Neon Skies - simple canvas shooter (HP removed; score only from kills)
+      (() => {
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        let W = canvas.width = innerWidth;
+        let H = canvas.height = innerHeight;
+        const scoreEl = document.getElementById('score');
+        const startBtn = document.getElementById('startBtn');
+
+        // Resize handling
+        addEventListener('resize', () => {
+          W = canvas.width = innerWidth;
+          H = canvas.height = innerHeight;
+        });
+
+        // Utilities
+        const rand = (a, b) => Math.random() * (b - a) + a;
+        const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+        // Input
+        const input = { left: false, right: false, shoot: false, touchX: null };
+        addEventListener('keydown', e => {
+          if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') input.left = true;
+          if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') input.right = true;
+          if (e.code === 'Space') input.shoot = true;
+          if (e.key === 'Enter') restart();
+        });
+        addEventListener('keyup', e => {
+          if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') input.left = false;
+          if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') input.right = false;
+          if (e.code === 'Space') input.shoot = false;
+        });
+
+        // Touch
+        canvas.addEventListener('touchstart', e => {
+          const t = e.touches[0];
+          input.touchX = t.clientX;
+          input.shoot = true;
+        }, {passive:true});
+        canvas.addEventListener('touchmove', e => {
+          input.touchX = e.touches[0].clientX;
+        }, {passive:true});
+        canvas.addEventListener('touchend', e => {
+          input.touchX = null;
+          input.shoot = false;
+        });
+
+        // Audio (simple beeps)
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = AudioCtx ? new AudioCtx() : null;
+        function beep(volume=0.04, frequency=440, type='sine', time=0.05){
+          if(!audioCtx) return;
+          const o = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          o.type = type;
+          o.frequency.value = frequency;
+          g.gain.value = volume;
+          o.connect(g); g.connect(audioCtx.destination);
+          o.start();
+          g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + time);
+          o.stop(audioCtx.currentTime + time + 0.02);
+        }
+
+        // Game objects
+        const player = {
+          x: W/2, y: H - 120, w: 42, h: 28, speed: 7,
+          cooldown: 0
+        };
+        let bullets = [];
+        let enemies = [];
+        let particles = [];
+        let score = 0;
+        let running = false;
+        let spawnTimer = 0;
+        let difficulty = 1;
+
+        function spawnEnemy() {
+          const size = rand(18, 44);
+          const ex = rand(size, W - size);
+          const spd = rand(1.2, 2.2) * (1 + difficulty * 0.12);
+          enemies.push({
+            x: ex, y: -size - 10, r: size, vx: rand(-0.6, 0.6), vy: spd,
+            hp: Math.ceil(size / 18)
+          });
+        }
+
+        function fire() {
+          if (player.cooldown > 0) return;
+          bullets.push({ x: player.x, y: player.y - 22, r: 5, vy: -10, life: 0 });
+          player.cooldown = 12; // frames
+          beep(0.02, 900, 'square', 0.05);
+        }
+
+        function explode(x,y,color='rgba(0,230,255,1)',count=18) {
+          for(let i=0;i<count;i++){
+            const a = Math.random()*Math.PI*2;
+            const s = rand(1.5,6);
+            particles.push({
+              x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s,
+              life: rand(30,80), col: color, size: rand(1.8,4.6)
+            });
+          }
+          beep(0.04, rand(120,240), 'sine', 0.12);
+        }
+
+        function restart(){
+          bullets = []; enemies = []; particles = [];
+          score = 0; difficulty = 1;
+          player.x = W/2; player.cooldown = 0;
+          running = true; spawnTimer = 0;
+          startBtn.textContent = 'Restart';
+          scoreEl.textContent = 'Score: 0';
+          // resume audio context on start (mobile policy)
+          if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        startBtn.addEventListener('click', () => {
+          restart();
+        });
+
+        // Main update & render
+        let last = 0;
+        function loop(ts){
+          const dt = Math.min(32, ts - last);
+          last = ts;
+          update(dt/16.6667);
+          render();
+          requestAnimationFrame(loop);
+        }
+
+        function update(delta) {
+          if (!running) return;
+          // player movement
+          let move = 0;
+          if (input.touchX !== null) {
+            const dx = input.touchX - player.x;
+            move = clamp(dx * 0.06, -1, 1);
+          } else {
+            move += input.left ? -1 : 0;
+            move += input.right ? 1 : 0;
+          }
+          player.x += move * player.speed * delta;
+          player.x = clamp(player.x, 24, W - 24);
+
+          // shooting
+          if (input.shoot) fire();
+          if (player.cooldown > 0) player.cooldown -= delta;
+
+          // bullets
+          for (let i = bullets.length - 1; i >= 0; i--) {
+            const b = bullets[i];
+            b.y += b.vy * delta;
+            b.life += delta;
+            if (b.y < -20 || b.life > 140) bullets.splice(i, 1);
+          }
+
+          // enemies
+          spawnTimer += delta;
+          if (spawnTimer > Math.max(20 - difficulty*0.3, 6)) {
+            spawnEnemy();
+            spawnTimer = 0;
+            difficulty += 0.02;
+          }
+          for (let i = enemies.length - 1; i >= 0; i--) {
+            const e = enemies[i];
+            e.x += e.vx * delta;
+            e.y += e.vy * delta;
+            e.vx *= 1 - 0.01*delta;
+            // bounce
+            if (e.x < e.r) { e.x = e.r; e.vx *= -1; }
+            if (e.x > W - e.r) { e.x = W - e.r; e.vx *= -1; }
+
+            // collision with bullets
+            for (let j = bullets.length - 1; j >= 0; j--) {
+              const b = bullets[j];
+              const dx = e.x - b.x, dy = e.y - b.y;
+              if (dx*dx + dy*dy < (e.r + b.r)*(e.r + b.r)) {
+                bullets.splice(j,1);
+                e.hp -= 1;
+                explode(b.x, b.y, 'rgba(0,230,255,0.9)', 6);
+                if (e.hp <= 0) {
+                  explode(e.x, e.y, 'rgba(255,61,129,1)', Math.round(e.r/2));
+                  score += Math.round(e.r);
+                  enemies.splice(i,1);
+                }
+                break;
+              }
+            }
+
+            // reach bottom -> simply remove (no HP cost)
+            if (e.y - e.r > H) {
+              explode(e.x, H - 60, 'rgba(255,140,60,0.9)', 12);
+              enemies.splice(i,1);
+            }
+          }
+
+          // particles
+          for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.x += p.vx * delta;
+            p.y += p.vy * delta;
+            p.vy += 0.12 * delta;
+            p.life -= delta;
+            p.vx *= 0.995;
+            if (p.life <= 0) particles.splice(i,1);
+          }
+
+          // update HUD
+          scoreEl.textContent = `Score: ${score}`;
+        }
+
+        function render() {
+          // clear-ish neon background (no alpha for speed)
+          ctx.fillStyle = '#04041c';
+          ctx.fillRect(0,0,W,H);
+
+          // stars grid for parallax
+          const t = performance.now() * 0.00012;
+          for (let i = 0; i < 80; i++) {
+            const x = (i * 37) % W;
+            const y = (i * 97 + (t * (i%5))) % H;
+            ctx.fillStyle = i%7===0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,230,255,0.03)';
+            ctx.fillRect(x, y, 2, 2);
+          }
+
+          // enemies
+          for (const e of enemies) {
+            // glow
+            const grad = ctx.createRadialGradient(e.x, e.y, 2, e.x, e.y, e.r*2.4);
+            grad.addColorStop(0, 'rgba(255,61,129,0.18)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(e.x, e.y, e.r*2.4, 0, Math.PI*2);
+            ctx.fill();
+
+            ctx.fillStyle = '#ff3d81';
+            ctx.beginPath();
+            ctx.ellipse(e.x, e.y, e.r, e.r*0.6, Math.sin(e.x*0.01)*0.5, 0, Math.PI*2);
+            ctx.fill();
+
+            // core
+            ctx.fillStyle = '#fff3';
+            ctx.beginPath();
+            ctx.arc(e.x - e.r*0.18, e.y - e.r*0.15, Math.max(2, e.r*0.26), 0, Math.PI*2);
+            ctx.fill();
+          }
+
+          // bullets
+          for (const b of bullets) {
+            ctx.fillStyle = '#00e6ff';
+            ctx.beginPath();
+            ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(0,230,255,0.14)';
+            ctx.fillRect(b.x-1, b.y+3, 2, 12);
+          }
+
+          // player ship
+          ctx.save();
+          ctx.translate(player.x, player.y);
+          // glow
+          const pg = ctx.createRadialGradient(0,0,2,0,0,60);
+          pg.addColorStop(0,'rgba(0,230,255,0.08)');
+          pg.addColorStop(1,'rgba(0,0,0,0)');
+          ctx.fillStyle = pg;
+          ctx.beginPath(); ctx.arc(0,0,60,0,Math.PI*2); ctx.fill();
+
+          // ship body
+          ctx.fillStyle = '#00e6ff';
+          ctx.beginPath();
+          ctx.moveTo(-20, 12);
+          ctx.quadraticCurveTo(0, -22, 20, 12);
+          ctx.lineTo(10, 14);
+          ctx.quadraticCurveTo(0, 6, -10, 14);
+          ctx.closePath();
+          ctx.fill();
+
+          // cockpit
+          ctx.fillStyle = '#021';
+          ctx.beginPath();
+          ctx.ellipse(0, 2, 8, 6, 0, 0, Math.PI*2);
+          ctx.fill();
+
+          // thruster
+          ctx.fillStyle = '#ff3d81';
+          ctx.beginPath();
+          ctx.moveTo(-6,18); ctx.lineTo(0, 26 + Math.sin(performance.now()*0.02)*4); ctx.lineTo(6,18); ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          // particles
+          for (const p of particles) {
+            ctx.fillStyle = p.col;
+            ctx.globalAlpha = clamp(p.life / 60, 0, 1);
+            ctx.fillRect(p.x, p.y, p.size, p.size);
+            ctx.globalAlpha = 1;
+          }
+
+          // HUD small hint when not running
+          if (!running) {
+            ctx.fillStyle = 'rgba(0,0,0,0.4)';
+            ctx.fillRect(W/2 - 220, H/2 - 80, 440, 160);
+            ctx.strokeStyle = 'rgba(0,230,255,0.12)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(W/2 - 220, H/2 - 80, 440, 160);
+            ctx.fillStyle = '#00e6ff';
+            ctx.font = '28px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('NEON SKIES', W/2, H/2 - 20);
+            ctx.fillStyle = '#e8faff';
+            ctx.font = '14px Inter, sans-serif';
+            ctx.fillText('Press Start or Enter to begin', W/2, H/2 + 10);
+            ctx.fillText('Shoot asteroids to score points.', W/2, H/2 + 36);
+          }
+        }
+
+        // initial draw
+        render();
+        requestAnimationFrame(loop);
+
+        // expose restart for console
+        window.NEON_SKIES = { restart };
+      })();
+    </script>
+  </body>
+</html>
+
+  <script>
+    
+  </script>
+</body>
+</html>
